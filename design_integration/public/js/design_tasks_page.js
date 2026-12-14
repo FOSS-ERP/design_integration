@@ -1,4 +1,9 @@
 // Design Tasks Page - Shows all items from all design requests
+// This file is loaded on EVERY desk page (app_include_js), but there is no
+// "design-tasks" Page on the site, so frappe.pages['design-tasks'] is
+// undefined and this line threw a TypeError on every page load. Register it
+// safely instead (works the same if the page is ever added).
+frappe.pages['design-tasks'] = frappe.pages['design-tasks'] || {};
 frappe.pages['design-tasks'].on_page_load = function(wrapper) {
     var page = frappe.ui.make_app_page({
         parent: wrapper,

@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from design_integration.design_integration import subcontracting
 
@@ -79,12 +79,12 @@ class TestSubcontractingRawMaterialDetails(TestCase):
 
 		with patch.object(
 			subcontracting,
-			"get_subcontract_raw_materials",
+			"_get_subcontract_raw_materials",
 			return_value=[{"item_code": "RM-1", "qty": 6, "qty_per_unit": 2}],
 		) as get_materials:
 			subcontracting.sync_subcontract_raw_material_details(doc)
 
-		get_materials.assert_called_once_with("FG-001", "BOM-FG-001", 3, 1)
+		get_materials.assert_called_once_with("FG-001", "BOM-FG-001", 3, 1, ANY)
 		self.assertEqual(row.custom_fg_item, "FG-001")
 		self.assertEqual(row.custom_fg_item_qty, 3)
 		self.assertEqual(json.loads(row.custom_subcontract_raw_materials)[0]["qty"], 6)
@@ -108,16 +108,16 @@ class TestSubcontractingRawMaterialDetails(TestCase):
 			"custom_subcontract_raw_materials": "",
 		}
 
-		frappe = SimpleNamespace(db=SimpleNamespace(get_value=Mock(return_value=po_values)))
+		frappe = SimpleNamespace(get_all=Mock(return_value=[dict(po_values, name="POI-001")]))
 		with patch.object(subcontracting, "frappe", frappe), \
 			patch.object(
 				subcontracting,
-				"get_subcontract_raw_materials",
+				"_get_subcontract_raw_materials",
 				return_value=[{"item_code": "RM-1", "qty": 5, "qty_per_unit": 2}],
 			) as get_materials:
 			subcontracting.sync_subcontract_raw_material_details(doc)
 
-		get_materials.assert_called_once_with("FG-001", "BOM-FG-001", 2.5, 1)
+		get_materials.assert_called_once_with("FG-001", "BOM-FG-001", 2.5, 1, ANY)
 		self.assertEqual(row.custom_fg_item, "FG-001")
 		self.assertEqual(row.custom_fg_item_qty, 2.5)
 		self.assertEqual(json.loads(row.custom_subcontract_raw_materials)[0]["item_code"], "RM-1")
@@ -204,3 +204,36 @@ class TestSubcontractingRawMaterialDetails(TestCase):
 		self.assertEqual(scrap_row.rate, 250)
 		self.assertEqual(scrap_row.amount, 250)
 		self.assertEqual(fg_row.scrap_cost_per_qty, 250)
+
+	def test_purchase_receipt_sync_queries_each_po_item_and_bom_once(self):
+		meta = Meta(["custom_fg_item", "custom_fg_item_qty", "custom_subcontract_raw_materials"])
+		rows = [
+			Row(item_code="SERVICE-001", qty=qty, purchase_order_item=f"POI-{i % 2}", include_exploded_items=1, meta=meta)
+			for i, qty in enumerate([1, 2, 3, 4])
+		]
+		doc = Doc(doctype="Purchase Receipt", is_subcontracted=1, items=rows)
+		po_rows = [
+			{"name": "POI-0", "fg_item": "FG-001", "fg_item_qty": 2, "qty": 1},
+			{"name": "POI-1", "fg_item": "FG-001", "fg_item_qty": 4, "qty": 2},
+		]
+		bom_rows = [{"item_code": "RM-1", "item_name": "Sheet", "description": "Sheet", "stock_uom": "Kg", "qty_consumed_per_unit": 1.5}]
+
+		def get_all(doctype, **kwargs):
+			return po_rows if doctype == "Purchase Order Item" else bom_rows
+
+		frappe = SimpleNamespace(
+			get_all=Mock(side_effect=get_all),
+			db=SimpleNamespace(get_value=Mock(return_value="BOM-FG-001"), exists=Mock(return_value=True)),
+			throw=Mock(side_effect=Exception),
+		)
+		with patch.object(subcontracting, "frappe", frappe):
+			subcontracting.sync_subcontract_raw_material_details(doc)
+
+		# 1 query for all PO items + 1 query for the shared BOM, instead of 3-4 per row.
+		self.assertEqual(frappe.get_all.call_count, 2)
+		frappe.db.get_value.assert_called_once_with("Item", "FG-001", "default_bom")
+		frappe.db.exists.assert_called_once_with("BOM", "BOM-FG-001")
+		# FG qty per row = row qty * po fg_item_qty / po qty -> 2, 4, 6, 8
+		self.assertEqual([r.custom_fg_item_qty for r in rows], [2, 4, 6, 8])
+		self.assertEqual([json.loads(r.custom_subcontract_raw_materials)[0]["qty"] for r in rows], [3, 6, 9, 12])
+

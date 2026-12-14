@@ -12,6 +12,21 @@ def create_custom_fields_on_migrate():
                 "hidden": 1
             }
         ],
+        "Sales Order Item": [
+            {
+                "fieldname": "custom_delivery_status",
+                "label": "Delivery Status",
+                "fieldtype": "Data",
+                "insert_after": "delivery_date",
+                "read_only": 1,
+                "allow_on_submit": 1,
+                "no_copy": 1,
+                "print_hide": 1,
+                "in_list_view": 1,
+                "columns": 2,
+                "description": "Delivered / Partly Delivered / Design stage / Not Delivered (updated automatically)",
+            }
+        ],
         "Work Order" : [
             {
                 "fieldname" : "design_request_item",

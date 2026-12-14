@@ -17,7 +17,8 @@ app_license = "mit"
 app_include_js = [
 	"/assets/design_integration/js/design_integration.js",
 	"/assets/design_integration/js/design_tasks_page.js",
-	"/assets/design_integration/js/design_request_item_form.js"
+	# design_request_item_form.js removed from here: the file is empty and was
+	# an extra request on every page load.
 ]
 
 doctype_js = {
@@ -49,6 +50,28 @@ doc_events = {
 	},
 	"Subcontracting Receipt": {
 		"validate": "design_integration.design_integration.subcontracting.remove_subcontracting_receipt_scrap_value",
+	},
+	# Row-wise Delivery Status on Sales Order items + EQ Code flow to Design Requests
+	"Sales Order": {
+		"validate": "design_integration.design_integration.delivery_status.sales_order_validate",
+		"on_submit": "design_integration.design_integration.delivery_status.sales_order_on_submit",
+	},
+	"Delivery Note": {
+		"on_submit": "design_integration.design_integration.delivery_status.delivery_note_changed",
+		"on_cancel": "design_integration.design_integration.delivery_status.delivery_note_changed",
+	},
+	"Sales Invoice": {
+		"on_submit": "design_integration.design_integration.delivery_status.sales_invoice_changed",
+		"on_cancel": "design_integration.design_integration.delivery_status.sales_invoice_changed",
+	},
+	"Design Request": {
+		"validate": "design_integration.design_integration.delivery_status.design_request_fill_from_sales_order",
+		"on_update": "design_integration.design_integration.delivery_status.design_request_changed",
+	},
+	"Design Request Item": {
+		"validate": "design_integration.design_integration.delivery_status.design_request_item_fill_from_sales_order",
+		"on_update": "design_integration.design_integration.delivery_status.design_request_item_changed",
+		"after_delete": "design_integration.design_integration.delivery_status.design_request_item_changed",
 	},
 	# "Sales Order": {
 	# 	"on_submit": "design_integration.design_integration.doctype.design_request.design_request.on_sales_order_submit"

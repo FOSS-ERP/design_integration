@@ -3,33 +3,22 @@
 // Sales Order Form - Add Design Request Button
 frappe.ui.form.on("Sales Order", {
     refresh: function(frm) {
-        console.log("Sales Order refresh called", frm.doc.docstatus, frm.has_perm("write"));
-        
         if (frm.doc.docstatus === 1 && frm.has_perm("write")) {
-            console.log("Adding Design Request button");
             // Add Design Request button after Work Order button
             if (frappe.model.can_create("Design Request")) {
                 frm.add_custom_button(
                     __("Design Request"),
                     function() {
-                        console.log("Design Request button clicked");
                         make_design_request(frm);
                     },
                     __("Create")
                 );
-                console.log("Design Request button added");
-            } else {
-                console.log("Cannot create Design Request");
             }
-        } else {
-            console.log("Conditions not met for Design Request button");
         }
     }
 });
 
 function make_design_request(frm) {
-    console.log("make_design_request function called");
-    
     var me = this;
     frm.call({
         method: "design_integration.design_integration.doctype.design_request.design_request.get_design_request_items",
