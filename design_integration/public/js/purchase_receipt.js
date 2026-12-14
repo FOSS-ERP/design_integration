@@ -141,6 +141,7 @@ async function apply_subcontract_rm_rates(frm) {
 	});
 
 	let updated = 0;
+	await pr_run_with_deferred_totals(frm, async () => {
 	for (const row of frm.doc.items || []) {
 		const materials = parse_pr_subcontract_rm_details(row);
 		const row_qty_by_item = {};
@@ -164,7 +165,11 @@ async function apply_subcontract_rm_rates(frm) {
 				rate,
 				base_rate: rate,
 				net_rate: rate,
-				base_net_rate: rate,
+				// Totals are calculated once at the end (see
+				// pr_run_with_deferred_totals), so give ERPNext's per-row
+				// item tax template lookup the same base net rate the
+				// per-row totals calculation used to produce.
+				base_net_rate: pr_expected_base_net_rate(frm, row, rate),
 				stock_uom_rate: rate,
 				amount,
 				base_amount: amount,
@@ -174,6 +179,7 @@ async function apply_subcontract_rm_rates(frm) {
 			updated += 1;
 		}
 	}
+	});
 
 	frm.refresh_field("items");
 	frm.trigger("calculate_taxes_and_totals");
@@ -181,4 +187,52 @@ async function apply_subcontract_rm_rates(frm) {
 		message: __("Applied raw material amounts to {0} Purchase Receipt row(s).", [updated]),
 		indicator: "green",
 	});
+}
+
+/*
+ PERFORMANCE: setting "rate" on a row fires ERPNext's rate handler,
+ which recalculates taxes and totals for the WHOLE document and
+ refreshes the whole form. Doing that once per row made applying
+ amounts on a receipt with many rows very slow (rows x rows work,
+ looked like the form was looping). The per-row rate handler still
+ runs exactly as before (margin/discount fields, stock UOM rate,
+ item tax template); only the document-wide totals calculation is
+ postponed and run once at the end.
+*/
+async function pr_run_with_deferred_totals(frm, fn) {
+	const cscript = frm.cscript;
+	if (!cscript || typeof cscript.calculate_taxes_and_totals !== "function") {
+		return fn();
+	}
+
+	const had_own_property = Object.prototype.hasOwnProperty.call(cscript, "calculate_taxes_and_totals");
+	const original = cscript.calculate_taxes_and_totals;
+	let deferred = 0;
+
+	cscript.calculate_taxes_and_totals = function () {
+		deferred += 1;
+		return Promise.resolve();
+	};
+
+	try {
+		return await fn();
+	} finally {
+		if (had_own_property) {
+			cscript.calculate_taxes_and_totals = original;
+		} else {
+			delete cscript.calculate_taxes_and_totals;
+		}
+
+		if (deferred) {
+			await cscript.calculate_taxes_and_totals();
+		}
+	}
+}
+
+function pr_expected_base_net_rate(frm, row, rate) {
+	const get_precision = (fieldname) =>
+		typeof precision === "function" ? precision(fieldname, row) : 2;
+
+	const rounded_rate = flt(rate, get_precision("rate"));
+	return flt(rounded_rate * (flt(frm.doc.conversion_rate) || 1), get_precision("base_net_rate"));
 }

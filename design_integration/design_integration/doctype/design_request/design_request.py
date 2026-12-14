@@ -217,44 +217,87 @@ class DesignRequest(Document):
         
         return False
 
+OVERDUE_AFTER_DAYS = 7
+# Items in these stages are finished and never reported as overdue.
+OVERDUE_IGNORED_STATUSES = ("Completed", "Cancelled", "SO Updated")
+
+
 @frappe.whitelist()
 def check_overdue_items():
-    """Check for overdue design items and send notifications"""
+    """Daily: email each assignee ONE summary of their overdue design items.
+
+    Fixed: the query joined on a column that does not exist (di.parent), so this
+    job failed every day and no reminder was ever sent. Design Request Item is a
+    standalone doctype linked through its design_request field.
+
+    An item is overdue when its Design Request is still Open, was requested more
+    than 7 days ago, and the item is not Completed / Cancelled / SO Updated.
+    One email per assignee (instead of one email per item) so people are not
+    flooded with hundreds of mails a day.
+    """
+    if getattr(frappe.local, "request", None):
+        # Called over the API (not by the scheduler): it sends emails to many
+        # people, so only a System Manager may trigger it manually.
+        frappe.only_for("System Manager")
+
     try:
-        # Get overdue items (older than 7 days and not completed)
-        overdue_items = frappe.db.sql("""
-            SELECT di.name, di.item_code, di.item_name, dr.name as request_id, 
-                   dr.customer_name, dr.assigned_to, dr.request_date
+        overdue_items = frappe.db.sql(
+            """
+            SELECT di.name, di.item_code, di.item_name, di.design_status,
+                   dr.name AS request_id, dr.customer_name, dr.assigned_to, dr.request_date
             FROM `tabDesign Request Item` di
-            INNER JOIN `tabDesign Request` dr ON di.parent = dr.name
-            WHERE dr.docstatus = 0 AND di.design_status != 'Completed'
-            AND DATEDIFF(CURDATE(), dr.request_date) > 7
-        """, as_dict=True)
-        
-        if overdue_items:
-            # Send notifications for overdue items
-            for item in overdue_items:
-                if item.assigned_to:
-                    frappe.sendmail(
-                        recipients=[item.assigned_to],
-                        subject=f"Overdue Design Item: {item.item_code}",
-                        message=f"""
-                        <p>Hello,</p>
-                        <p>The following design item is overdue:</p>
-                        <ul>
-                            <li><strong>Item:</strong> {item.item_code} - {item.item_name}</li>
-                            <li><strong>Request:</strong> {item.request_id}</li>
-                            <li><strong>Customer:</strong> {item.customer_name}</li>
-                            <li><strong>Days Overdue:</strong> {(frappe.utils.nowdate() - item.request_date.date()).days}</li>
-                        </ul>
-                        <p>Please take action to complete this item.</p>
-                        """
-                    )
-            
-            frappe.logger().info(f"Sent overdue notifications for {len(overdue_items)} items")
-        
+            INNER JOIN `tabDesign Request` dr ON di.design_request = dr.name
+            WHERE dr.docstatus = 0
+              AND IFNULL(dr.status, 'Open') != 'Closed'
+              AND IFNULL(dr.assigned_to, '') != ''
+              AND IFNULL(di.design_status, '') NOT IN %(ignored)s
+              AND dr.request_date < DATE_SUB(CURDATE(), INTERVAL %(days)s DAY)
+            ORDER BY dr.assigned_to, dr.request_date, dr.name, di.name
+            """,
+            {"ignored": OVERDUE_IGNORED_STATUSES, "days": OVERDUE_AFTER_DAYS},
+            as_dict=True,
+        )
+
+        items_by_user = {}
+        for item in overdue_items:
+            items_by_user.setdefault(item.assigned_to, []).append(item)
+
+        today = getdate()
+        for user, items in items_by_user.items():
+            rows = "".join(
+                "<tr><td>{item}</td><td>{name}</td><td>{request}</td><td>{customer}</td>"
+                "<td>{status}</td><td style='text-align:right'>{days}</td></tr>".format(
+                    item=frappe.utils.escape_html(item.item_code or ""),
+                    name=frappe.utils.escape_html(item.item_name or ""),
+                    request=frappe.utils.get_link_to_form("Design Request Item", item.name, item.request_id),
+                    customer=frappe.utils.escape_html(item.customer_name or ""),
+                    status=frappe.utils.escape_html(item.design_status or ""),
+                    days=(today - getdate(item.request_date)).days,
+                )
+                for item in items
+            )
+            frappe.sendmail(
+                recipients=[user],
+                subject=_("{0} overdue design item(s)").format(len(items)),
+                message=f"""
+                    <p>Hello,</p>
+                    <p>The following design items are more than {OVERDUE_AFTER_DAYS} days old and not completed:</p>
+                    <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse">
+                        <tr><th>Item</th><th>Item Name</th><th>Design Request</th><th>Customer</th>
+                        <th>Stage</th><th>Days Since Request</th></tr>
+                        {rows}
+                    </table>
+                    <p>Please take action to complete these items.</p>
+                """,
+            )
+
+        if items_by_user:
+            frappe.logger().info(
+                f"Sent overdue design item summaries to {len(items_by_user)} user(s) for {len(overdue_items)} item(s)"
+            )
+
         return len(overdue_items)
-        
+
     except Exception as e:
         frappe.log_error(f"Failed to check overdue items: {str(e)}")
         return 0
