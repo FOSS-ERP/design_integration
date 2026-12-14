@@ -226,41 +226,109 @@ def update_sales_order_item_from_design(docname):
     if not docname:
         frappe.throw(_("Design Request Item is required."))
 
+    # Serialize repeated requests for the same design item. A second request will
+    # read the updated status after the first transaction commits and become a no-op.
+    locked_design_item = frappe.db.sql(
+        "SELECT name FROM `tabDesign Request Item` WHERE name = %s FOR UPDATE",
+        (docname,),
+    )
+    if not locked_design_item:
+        frappe.throw(_("Design Request Item {0} was not found.").format(docname))
+
     doc = frappe.get_doc("Design Request Item", docname)
     _validate_sales_order_update_ready(doc)
 
-    link = _get_sales_order_item_link_for_design_item(doc)
-    item = frappe.get_doc("Item", doc.new_item_code)
-    so_item = frappe.get_doc("Sales Order Item", link.so_detail)
-    sales_order = frappe.get_doc("Sales Order", so_item.parent)
-    if sales_order.docstatus == 2:
-        frappe.throw(_("Sales Order {0} is cancelled.").format(sales_order.name))
+    try:
+        item = frappe.get_doc("Item", doc.new_item_code)
+    except frappe.DoesNotExistError:
+        frappe.throw(_("Final Item Code {0} was not found.").format(doc.new_item_code))
 
-    original_item_code = so_item.item_code
-    stock_uom = item.stock_uom or so_item.stock_uom or so_item.uom
+    if getattr(item, "disabled", 0):
+        frappe.throw(_("Final Item Code {0} is disabled.").format(doc.new_item_code))
+
+    design_request, child_row = _get_sales_order_item_link_for_design_item(doc)
+    if getattr(doc, "custom_sales_order", None) and doc.custom_sales_order != design_request.sales_order:
+        frappe.throw(_("The linked Sales Order does not match this Design Request."))
+
+    if not design_request.sales_order:
+        frappe.throw(_("Design Request {0} has no linked Sales Order.").format(design_request.name))
+
+    # Lock the parent before loading it, so other design items cannot concurrently
+    # replace a row on this order using stale item data.
+    frappe.db.sql(
+        "SELECT name FROM `tabSales Order` WHERE name = %s FOR UPDATE",
+        (design_request.sales_order,),
+    )
+    try:
+        sales_order = frappe.get_doc("Sales Order", design_request.sales_order)
+    except frappe.DoesNotExistError:
+        frappe.throw(_("Sales Order {0} was not found.").format(design_request.sales_order))
+
+    if sales_order.docstatus == 2 or getattr(sales_order, "status", None) == "Closed":
+        frappe.throw(_("Sales Order {0} is cancelled or closed.").format(sales_order.name))
+
+    so_detail = getattr(child_row, "so_detail", None)
+    so_item = next((row for row in sales_order.items if row.name == so_detail), None)
+    if not so_item:
+        frappe.throw(
+            _("Sales Order Item {0} does not belong to Sales Order {1}.").format(
+                so_detail, sales_order.name
+            )
+        )
+
+    if doc.design_status == "SO Updated":
+        if so_item.item_code == item.name:
+            return _sales_order_update_result(doc, sales_order, so_item, item, already_updated=True)
+
+        # The user may have saved SO Updated before this post-save operation.
+        # Continue only when the exact linked row still contains the source item.
+        if so_item.item_code != doc.item_code:
+            frappe.throw(
+                _(
+                    "Design Request Item {0} is marked SO Updated, but Sales Order row {1} contains {2}; expected {3} or {4}."
+                ).format(doc.name, so_item.name, so_item.item_code, doc.item_code, item.name)
+            )
+
+    if so_item.item_code not in (doc.item_code, item.name):
+        frappe.throw(
+            _("Linked Sales Order Item {0} now contains {1}; expected {2}.").format(
+                so_item.name, so_item.item_code, doc.item_code
+            )
+        )
+
+    conversion_factor = _get_item_conversion_factor(item.name, so_item.uom)
     qty = flt(so_item.qty)
     so_item_values = {
-        "item_code": item.item_code,
+        "item_code": item.name,
         "item_name": item.item_name,
         "description": item.description or item.item_name,
-        "uom": stock_uom,
-        "stock_uom": stock_uom,
-        "conversion_factor": 1,
-        "stock_qty": qty,
-        "gst_hsn_code": item.gst_hsn_code or "",   # new
+        "stock_uom": item.stock_uom,
+        "conversion_factor": conversion_factor,
+        "stock_qty": qty * conversion_factor,
+        "gst_hsn_code": item.gst_hsn_code or "",
     }
-    frappe.db.set_value("Sales Order Item", so_item.name, so_item_values, update_modified=False)
-    frappe.db.set_value("Sales Order", sales_order.name, "modified", now_datetime(), update_modified=False)
+    sales_order_changed = any(
+        getattr(so_item, fieldname, None) != value for fieldname, value in so_item_values.items()
+    )
+    if sales_order_changed:
+        for fieldname, value in so_item_values.items():
+            setattr(so_item, fieldname, value)
+
+        if sales_order.docstatus == 1:
+            sales_order.flags.ignore_validate_update_after_submit = True
+        sales_order.save(ignore_permissions=True)
 
     child_values = {
-        "new_item_code": item.item_code,
+        "new_item_code": item.name,
         "new_item_name": item.item_name,
         "design_status": "SO Updated",
         "current_stage": "SO Updated",
         "sku_generated": 1,
         "item_created": 1,
     }
-    frappe.db.set_value("Design Request Item Child", link.child_row, child_values, update_modified=False)
+    frappe.db.set_value(
+        "Design Request Item Child", child_row.name, child_values, update_modified=False
+    )
 
     doc.design_status = "SO Updated"
     doc.current_stage = "SO Updated"
@@ -269,50 +337,55 @@ def update_sales_order_item_from_design(docname):
     doc.item_created = 1
     doc.save(ignore_permissions=True)
 
+    return _sales_order_update_result(doc, sales_order, so_item, item)
+
+
+def _sales_order_update_result(doc, sales_order, so_item, item, already_updated=False):
     return {
         "sales_order": sales_order.name,
         "sales_order_item": so_item.name,
-        "old_item_code": original_item_code,
-        "new_item_code": item.item_code,
+        "old_item_code": doc.item_code,
+        "new_item_code": item.name,
         "status": "SO Updated",
+        "already_updated": already_updated,
     }
 
 
+def _get_item_conversion_factor(item_code, uom):
+    from erpnext.stock.get_item_details import get_conversion_factor
+
+    return flt(get_conversion_factor(item_code, uom, throw_if_missing=True).get("conversion_factor"))
+
+
 def _validate_sales_order_update_ready(doc):
-    if doc.design_status != "Nesting":
+    if doc.design_status not in ("Nesting", "SO Updated"):
         frappe.throw(_("Sales Order can be updated only from Nesting status."))
     if not doc.new_item_code:
         frappe.throw(_("Final Item Code is required before updating Sales Order."))
-    if not frappe.db.exists("Item", doc.new_item_code):
-        frappe.throw(_("Final Item Code {0} was not found.").format(doc.new_item_code))
     if not doc.design_request:
         frappe.throw(_("Design Request link is required before updating Sales Order."))
 
 
 def _get_sales_order_item_link_for_design_item(doc):
-    rows = frappe.get_all(
-        "Design Request Item Child",
-        filters={
-            "parent": doc.design_request,
-            "parenttype": "Design Request",
-            "design_request_item": doc.name,
-        },
-        fields=["name", "so_detail"],
-        limit=1,
-    )
+    try:
+        design_request = frappe.get_doc("Design Request", doc.design_request)
+    except frappe.DoesNotExistError:
+        frappe.throw(_("Design Request {0} was not found.").format(doc.design_request))
+
+    rows = [
+        row for row in (design_request.items or [])
+        if getattr(row, "design_request_item", None) == doc.name
+    ]
     if not rows:
         frappe.throw(_("No linked Design Request child row found for {0}.").format(doc.name))
+    if len(rows) > 1:
+        frappe.throw(_("Multiple Design Request rows are linked to {0}.").format(doc.name))
 
     row = rows[0]
-    if not row.get("so_detail"):
+    if not getattr(row, "so_detail", None):
         frappe.throw(_("Linked Design Request child row has no Sales Order Item reference."))
-    if not frappe.db.exists("Sales Order Item", row.get("so_detail")):
-        frappe.throw(_("Sales Order Item {0} was not found.").format(row.get("so_detail")))
 
-    return frappe._dict({
-        "child_row": row.get("name"),
-        "so_detail": row.get("so_detail"),
-    })
+    return design_request, row
 
 
 
