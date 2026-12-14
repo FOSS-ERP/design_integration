@@ -246,6 +246,9 @@ def update_sales_order_item_from_design(docname):
     if getattr(item, "disabled", 0):
         frappe.throw(_("Final Item Code {0} is disabled.").format(doc.new_item_code))
 
+    new_item_code = doc.new_item_code
+    new_item_name = doc.new_item_name or item.item_name
+
     design_request, child_row = _get_sales_order_item_link_for_design_item(doc)
     if getattr(doc, "custom_sales_order", None) and doc.custom_sales_order != design_request.sales_order:
         frappe.throw(_("The linked Sales Order does not match this Design Request."))
@@ -276,32 +279,57 @@ def update_sales_order_item_from_design(docname):
             )
         )
 
-    if doc.design_status == "SO Updated":
-        if so_item.item_code == item.name:
-            return _sales_order_update_result(doc, sales_order, so_item, item, already_updated=True)
-
-        # The user may have saved SO Updated before this post-save operation.
-        # Continue only when the exact linked row still contains the source item.
-        if so_item.item_code != doc.item_code:
-            frappe.throw(
-                _(
-                    "Design Request Item {0} is marked SO Updated, but Sales Order row {1} contains {2}; expected {3} or {4}."
-                ).format(doc.name, so_item.name, so_item.item_code, doc.item_code, item.name)
-            )
-
-    if so_item.item_code not in (doc.item_code, item.name):
+    if so_item.item_code not in (doc.item_code, new_item_code):
         frappe.throw(
             _("Linked Sales Order Item {0} now contains {1}; expected {2}.").format(
                 so_item.name, so_item.item_code, doc.item_code
             )
         )
 
+    child_values = {
+        "new_item_code": new_item_code,
+        "new_item_name": new_item_name,
+        "design_status": "SO Updated",
+        "current_stage": "SO Updated",
+        "sku_generated": 1,
+        "item_created": 1,
+    }
+    design_doc_values = {
+        "design_status": "SO Updated",
+        "current_stage": "SO Updated",
+        "new_item_name": new_item_name,
+        "sku_generated": 1,
+        "item_created": 1,
+    }
+    child_changed = any(
+        getattr(child_row, fieldname, None) != value for fieldname, value in child_values.items()
+    )
+    design_doc_changed = any(
+        getattr(doc, fieldname, None) != value for fieldname, value in design_doc_values.items()
+    )
+
+    # A repeated request for a fully updated row is a true no-op, even if the
+    # item's UOM conversion setup was changed after the original update.
+    if (
+        so_item.item_code == new_item_code
+        and so_item.item_name == new_item_name
+        and so_item.description == (item.description or new_item_name)
+        and so_item.stock_uom == item.stock_uom
+        and getattr(so_item, "gst_hsn_code", None) == (item.gst_hsn_code or "")
+        and flt(so_item.conversion_factor) > 0
+        and flt(so_item.stock_qty, 9)
+        == flt(flt(so_item.qty) * flt(so_item.conversion_factor), 9)
+        and not child_changed
+        and not design_doc_changed
+    ):
+        return _sales_order_update_result(doc, sales_order, so_item, item, already_updated=True)
+
     conversion_factor = _get_item_conversion_factor(item.name, so_item.uom)
     qty = flt(so_item.qty)
     so_item_values = {
-        "item_code": item.name,
-        "item_name": item.item_name,
-        "description": item.description or item.item_name,
+        "item_code": new_item_code,
+        "item_name": new_item_name,
+        "description": item.description or new_item_name,
         "stock_uom": item.stock_uom,
         "conversion_factor": conversion_factor,
         "stock_qty": qty * conversion_factor,
@@ -318,34 +346,27 @@ def update_sales_order_item_from_design(docname):
             sales_order.flags.ignore_validate_update_after_submit = True
         sales_order.save(ignore_permissions=True)
 
-    child_values = {
-        "new_item_code": item.name,
-        "new_item_name": item.item_name,
-        "design_status": "SO Updated",
-        "current_stage": "SO Updated",
-        "sku_generated": 1,
-        "item_created": 1,
-    }
-    frappe.db.set_value(
-        "Design Request Item Child", child_row.name, child_values, update_modified=False
-    )
+    if child_changed:
+        frappe.db.set_value(
+            "Design Request Item Child", child_row.name, child_values, update_modified=False
+        )
 
-    doc.design_status = "SO Updated"
-    doc.current_stage = "SO Updated"
-    doc.new_item_name = item.item_name
-    doc.sku_generated = 1
-    doc.item_created = 1
-    doc.save(ignore_permissions=True)
+    if design_doc_changed:
+        for fieldname, value in design_doc_values.items():
+            setattr(doc, fieldname, value)
+        doc.save(ignore_permissions=True)
 
-    return _sales_order_update_result(doc, sales_order, so_item, item)
+    return _sales_order_update_result(doc, sales_order, so_item, item, new_item_code=new_item_code)
 
 
-def _sales_order_update_result(doc, sales_order, so_item, item, already_updated=False):
+def _sales_order_update_result(
+    doc, sales_order, so_item, item, already_updated=False, new_item_code=None
+):
     return {
         "sales_order": sales_order.name,
         "sales_order_item": so_item.name,
         "old_item_code": doc.item_code,
-        "new_item_code": item.name,
+        "new_item_code": new_item_code or doc.new_item_code or item.name,
         "status": "SO Updated",
         "already_updated": already_updated,
     }

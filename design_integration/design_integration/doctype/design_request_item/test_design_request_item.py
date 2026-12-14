@@ -760,7 +760,7 @@ class TestDesignRequestItem(TestCase):
 			sku_generated=1,
 			item_created=1,
 			current_stage=status,
-			new_item_name="",
+			new_item_name="Design Final Name",
 			save=Mock(),
 		)
 		item_doc = SimpleNamespace(
@@ -841,7 +841,7 @@ class TestDesignRequestItem(TestCase):
 		self.assertEqual(result["old_item_code"], "CUSTOM-ITEM")
 		self.assertEqual(result["new_item_code"], "FG-001")
 		self.assertEqual(so_item.item_code, item.name)
-		self.assertEqual(so_item.item_name, "Finished Item")
+		self.assertEqual(so_item.item_name, "Design Final Name")
 		self.assertEqual(so_item.description, "Finished Item Desc")
 		self.assertEqual(so_item.qty, 5)
 		self.assertEqual(so_item.uom, "Box")
@@ -862,7 +862,7 @@ class TestDesignRequestItem(TestCase):
 			"child-row-1",
 			{
 				"new_item_code": "FG-001",
-				"new_item_name": "Finished Item",
+				"new_item_name": "Design Final Name",
 				"design_status": "SO Updated",
 				"current_stage": "SO Updated",
 				"sku_generated": 1,
@@ -873,6 +873,18 @@ class TestDesignRequestItem(TestCase):
 		self.assertEqual(design_doc.design_status, "SO Updated")
 		self.assertEqual(design_doc.current_stage, "SO Updated")
 		design_doc.save.assert_called_once_with(ignore_permissions=True)
+
+	def test_update_sales_order_item_from_design_after_status_was_saved(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture(status="SO Updated")
+		so_item = docs[("Sales Order", "SO-001")].items[0]
+
+		with patch.object(dri, "frappe", frappe), patch.object(dri, "_get_item_conversion_factor", return_value=6):
+			result = dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		self.assertFalse(result["already_updated"])
+		self.assertEqual(so_item.item_code, "FG-001")
+		self.assertEqual(so_item.item_name, "Design Final Name")
+
 
 	def test_update_sales_order_item_from_design_rejects_missing_new_item_code(self):
 		frappe, docs, _ = self.make_sales_order_update_fixture()
@@ -914,7 +926,20 @@ class TestDesignRequestItem(TestCase):
 		frappe, docs, set_value = self.make_sales_order_update_fixture(status="SO Updated")
 		so_item = docs[("Sales Order", "SO-001")].items[0]
 		so_item.item_code = "FG-001"
+		so_item.item_name = "Design Final Name"
+		so_item.description = "Finished Item Desc"
+		so_item.stock_uom = "Nos"
+		so_item.conversion_factor = 6
+		so_item.stock_qty = 30
+		so_item.gst_hsn_code = "1234"
 		design_doc = docs[("Design Request Item", "DES-IT-000001")]
+		child_row = docs[("Design Request", "DR-001")].items[0]
+		child_row.new_item_code = "FG-001"
+		child_row.new_item_name = "Design Final Name"
+		child_row.design_status = "SO Updated"
+		child_row.current_stage = "SO Updated"
+		child_row.sku_generated = 1
+		child_row.item_created = 1
 
 		with patch.object(dri, "frappe", frappe):
 			result = dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")

@@ -120,16 +120,6 @@ frappe.ui.form.on("Design Request Item", {
         frm.set_value("current_stage", frm.doc.design_status);
         toggle_status_fields(frm);
         addBomImportButton(frm);
-        // Auto-save when design status changes
-        if (frm.doc.design_status) {
-            frm.save(null, function() {
-                addBomImportButton(frm);
-                frappe.show_alert({
-                    message: __("Status updated and saved automatically"),
-                    indicator: "green"
-                }, 3);
-            });
-        }
     },
     
     approval_status: function(frm) {
