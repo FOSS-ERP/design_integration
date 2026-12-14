@@ -749,74 +749,120 @@ class TestDesignRequestItem(TestCase):
 
 		self.assertEqual(row, [("FG-001", 1.0, "Nos", "BOM-SA")])
 
-	def test_update_sales_order_item_from_design_replaces_linked_so_row(self):
+	def make_sales_order_update_fixture(self, status="Nesting"):
 		design_doc = SimpleNamespace(
 			name="DES-IT-000001",
-			design_status="Nesting",
+			item_code="CUSTOM-ITEM",
+			design_status=status,
 			new_item_code="FG-001",
 			design_request="DR-001",
+			custom_sales_order="SO-001",
 			sku_generated=1,
 			item_created=1,
-			current_stage="Nesting",
-			new_item_name="",
+			current_stage=status,
+			new_item_name="Design Final Name",
 			save=Mock(),
 		)
-		item_doc = SimpleNamespace(item_code="FG-001", item_name="Finished Item", description="Finished Item Desc", stock_uom="Nos")
+		item_doc = SimpleNamespace(
+			name="FG-001",
+			item_code="FG-001",
+			item_name="Finished Item",
+			description="Finished Item Desc",
+			stock_uom="Nos",
+			gst_hsn_code="1234",
+			disabled=0,
+		)
 		so_item_doc = SimpleNamespace(
 			name="so-item-1",
 			parent="SO-001",
 			item_code="CUSTOM-ITEM",
-			qty=1,
-			uom="Nos",
+			qty=5,
+			uom="Box",
 			stock_uom="Nos",
+			conversion_factor=4,
+			stock_qty=20,
+			rate=125,
+			price_list_rate=150,
+			discount_percentage=10,
+			discount_amount=12.5,
+			warehouse="Finished Goods - TC",
+			item_tax_rate='{"GST 18%": 18}',
 		)
-		so_doc = SimpleNamespace(name="SO-001", docstatus=1)
+		child_row = SimpleNamespace(
+			name="child-row-1",
+			design_request_item="DES-IT-000001",
+			so_detail="so-item-1",
+		)
+		design_request = SimpleNamespace(
+			name="DR-001",
+			sales_order="SO-001",
+			docstatus=0,
+			items=[child_row],
+		)
+		sales_order = SimpleNamespace(
+			name="SO-001",
+			docstatus=1,
+			status="To Deliver and Bill",
+			items=[so_item_doc],
+			flags=SimpleNamespace(),
+			save=Mock(),
+		)
+		docs = {
+			("Design Request Item", "DES-IT-000001"): design_doc,
+			("Item", "FG-001"): item_doc,
+			("Design Request", "DR-001"): design_request,
+			("Sales Order", "SO-001"): sales_order,
+		}
 		set_value = Mock()
-
-		def fake_get_doc(doctype, name):
-			return {
-				("Design Request Item", "DES-IT-000001"): design_doc,
-				("Item", "FG-001"): item_doc,
-				("Sales Order Item", "so-item-1"): so_item_doc,
-				("Sales Order", "SO-001"): so_doc,
-			}[(doctype, name)]
-
-		frappe = SimpleNamespace(
-			get_doc=fake_get_doc,
-			get_all=Mock(return_value=[{"name": "child-row-1", "so_detail": "so-item-1"}]),
-			db=SimpleNamespace(exists=Mock(return_value=True), set_value=set_value),
-			throw=Mock(side_effect=Exception("throw")),
-			session=SimpleNamespace(user="Administrator"),
-			_dict=lambda value: SimpleNamespace(**value),
+		db = SimpleNamespace(
+			sql=Mock(return_value=[("DES-IT-000001",)]),
+			set_value=set_value,
 		)
+		frappe = SimpleNamespace(
+			get_doc=lambda doctype, name: docs[(doctype, name)],
+			DoesNotExistError=KeyError,
+			db=db,
+			throw=Mock(side_effect=Exception("blocked")),
+		)
+		return frappe, docs, set_value
 
-		with patch.object(dri, "frappe", frappe), patch.object(dri, "now_datetime", return_value="2026-09-02 10:00:00"):
+	def test_update_sales_order_item_from_design_preserves_order_details(self):
+		frappe, docs, set_value = self.make_sales_order_update_fixture()
+		design_doc = docs[("Design Request Item", "DES-IT-000001")]
+		item = docs[("Item", "FG-001")]
+		so_item = docs[("Sales Order", "SO-001")].items[0]
+		sales_order = docs[("Sales Order", "SO-001")]
+
+		with patch.object(dri, "frappe", frappe), patch.object(dri, "_get_item_conversion_factor", return_value=6):
 			result = dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
 
 		self.assertEqual(result["sales_order"], "SO-001")
 		self.assertEqual(result["sales_order_item"], "so-item-1")
 		self.assertEqual(result["old_item_code"], "CUSTOM-ITEM")
 		self.assertEqual(result["new_item_code"], "FG-001")
-		set_value.assert_any_call(
-			"Sales Order Item",
-			"so-item-1",
-			{
-				"item_code": "FG-001",
-				"item_name": "Finished Item",
-				"description": "Finished Item Desc",
-				"uom": "Nos",
-				"stock_uom": "Nos",
-				"conversion_factor": 1,
-				"stock_qty": 1.0,
-			},
-			update_modified=False,
-		)
-		set_value.assert_any_call(
+		self.assertEqual(so_item.item_code, item.name)
+		self.assertEqual(so_item.item_name, "Design Final Name")
+		self.assertEqual(so_item.description, "Finished Item Desc")
+		self.assertEqual(so_item.qty, 5)
+		self.assertEqual(so_item.uom, "Box")
+		self.assertEqual(so_item.stock_uom, "Nos")
+		self.assertEqual(so_item.conversion_factor, 6)
+		self.assertEqual(so_item.stock_qty, 30)
+		self.assertEqual(so_item.rate, 125)
+		self.assertEqual(so_item.price_list_rate, 150)
+		self.assertEqual(so_item.discount_percentage, 10)
+		self.assertEqual(so_item.discount_amount, 12.5)
+		self.assertEqual(so_item.warehouse, "Finished Goods - TC")
+		self.assertEqual(so_item.item_tax_rate, '{"GST 18%": 18}')
+		self.assertEqual(so_item.gst_hsn_code, "1234")
+		sales_order.save.assert_called_once_with(ignore_permissions=True)
+		self.assertTrue(sales_order.flags.ignore_validate_update_after_submit)
+		set_value.assert_called_once_with(
 			"Design Request Item Child",
 			"child-row-1",
 			{
 				"new_item_code": "FG-001",
-				"new_item_name": "Finished Item",
+				"new_item_name": "Design Final Name",
 				"design_status": "SO Updated",
 				"current_stage": "SO Updated",
 				"sku_generated": 1,
@@ -828,19 +874,96 @@ class TestDesignRequestItem(TestCase):
 		self.assertEqual(design_doc.current_stage, "SO Updated")
 		design_doc.save.assert_called_once_with(ignore_permissions=True)
 
-	def test_update_sales_order_item_from_design_requires_nesting_status(self):
-		design_doc = SimpleNamespace(
-			name="DES-IT-000001",
-			design_status="BOM",
-			new_item_code="FG-001",
-			design_request="DR-001",
-		)
-		frappe = SimpleNamespace(
-			get_doc=Mock(return_value=design_doc),
-			db=SimpleNamespace(exists=Mock(return_value=True)),
-			throw=Mock(side_effect=Exception("blocked")),
-		)
+	def test_update_sales_order_item_from_design_after_status_was_saved(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture(status="SO Updated")
+		so_item = docs[("Sales Order", "SO-001")].items[0]
+
+		with patch.object(dri, "frappe", frappe), patch.object(dri, "_get_item_conversion_factor", return_value=6):
+			result = dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		self.assertFalse(result["already_updated"])
+		self.assertEqual(so_item.item_code, "FG-001")
+		self.assertEqual(so_item.item_name, "Design Final Name")
+
+
+	def test_update_sales_order_item_from_design_rejects_missing_new_item_code(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture()
+		docs[("Design Request Item", "DES-IT-000001")].new_item_code = ""
 
 		with patch.object(dri, "frappe", frappe):
 			with self.assertRaises(Exception):
 				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+	def test_update_sales_order_item_from_design_rejects_unknown_new_item_code(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture()
+		docs[("Design Request Item", "DES-IT-000001")].new_item_code = "MISSING-ITEM"
+
+		with patch.object(dri, "frappe", frappe):
+			with self.assertRaises(Exception):
+				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+	def test_update_sales_order_item_from_design_rejects_missing_sales_order_row(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture()
+		docs[("Sales Order", "SO-001")].items = []
+
+		with patch.object(dri, "frappe", frappe), patch.object(dri, "_get_item_conversion_factor", return_value=6):
+			with self.assertRaises(Exception):
+				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		docs[("Sales Order", "SO-001")].save.assert_not_called()
+
+	def test_update_sales_order_item_from_design_rejects_cancelled_sales_order(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture()
+		docs[("Sales Order", "SO-001")].docstatus = 2
+
+		with patch.object(dri, "frappe", frappe):
+			with self.assertRaises(Exception):
+				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		docs[("Sales Order", "SO-001")].save.assert_not_called()
+
+	def test_update_sales_order_item_from_design_duplicate_is_idempotent(self):
+		frappe, docs, set_value = self.make_sales_order_update_fixture(status="SO Updated")
+		so_item = docs[("Sales Order", "SO-001")].items[0]
+		so_item.item_code = "FG-001"
+		so_item.item_name = "Design Final Name"
+		so_item.description = "Finished Item Desc"
+		so_item.stock_uom = "Nos"
+		so_item.conversion_factor = 6
+		so_item.stock_qty = 30
+		so_item.gst_hsn_code = "1234"
+		design_doc = docs[("Design Request Item", "DES-IT-000001")]
+		child_row = docs[("Design Request", "DR-001")].items[0]
+		child_row.new_item_code = "FG-001"
+		child_row.new_item_name = "Design Final Name"
+		child_row.design_status = "SO Updated"
+		child_row.current_stage = "SO Updated"
+		child_row.sku_generated = 1
+		child_row.item_created = 1
+
+		with patch.object(dri, "frappe", frappe):
+			result = dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		self.assertTrue(result["already_updated"])
+		docs[("Sales Order", "SO-001")].save.assert_not_called()
+		design_doc.save.assert_not_called()
+		set_value.assert_not_called()
+
+	def test_update_sales_order_item_from_design_rejects_wrong_sales_order_link(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture()
+		docs[("Design Request", "DR-001")].sales_order = "SO-002"
+
+		with patch.object(dri, "frappe", frappe):
+			with self.assertRaises(Exception):
+				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		docs[("Sales Order", "SO-001")].save.assert_not_called()
+
+	def test_update_sales_order_item_from_design_requires_nesting_status(self):
+		frappe, docs, _ = self.make_sales_order_update_fixture(status="BOM")
+
+		with patch.object(dri, "frappe", frappe):
+			with self.assertRaises(Exception):
+				dri.update_sales_order_item_from_design.__wrapped__("DES-IT-000001")
+
+		docs[("Sales Order", "SO-001")].save.assert_not_called()

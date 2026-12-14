@@ -97,22 +97,29 @@ frappe.ui.form.on("Design Request Item", {
 			};
         })
     },
+
+    after_save(frm) {
+        // Only replace the Sales Order after the Design Request Item has been
+        // saved with SO Updated.
+        if (frm.doc.design_status === "SO Updated") {
+            updateSalesOrderItemFromDesign(frm, true);
+        }
+    },
     
     design_status: function(frm) {
+        // SO Updated is persisted by the normal Save action. The Sales Order
+        // replacement runs from after_save.
+        if (frm.doc.design_status === "SO Updated") {
+            frm.set_value("current_stage", frm.doc.design_status);
+            toggle_status_fields(frm);
+            addBomImportButton(frm);
+            return;
+        }
+
         // Update current stage when design status changes
         frm.set_value("current_stage", frm.doc.design_status);
         toggle_status_fields(frm);
         addBomImportButton(frm);
-        // Auto-save when design status changes
-        if (frm.doc.design_status) {
-            frm.save(null, function() {
-                addBomImportButton(frm);
-                frappe.show_alert({
-                    message: __("Status updated and saved automatically"),
-                    indicator: "green"
-                }, 3);
-            });
-        }
     },
     
     approval_status: function(frm) {
@@ -652,8 +659,10 @@ function showStatusDialog(frm) {
     }, __('Update Status'), __('Update'));
 }
 
-function updateSalesOrderItemFromDesign(frm) {
-    if (frm.is_dirty()) {
+function updateSalesOrderItemFromDesign(frm, afterSave = false) {
+    if (frm.__so_item_update_in_progress) return;
+
+    if (frm.is_dirty() && !afterSave) {
         frappe.msgprint({
             title: __('Save Required'),
             message: __('Please save the Design Request Item before updating the Sales Order.'),
@@ -662,10 +671,12 @@ function updateSalesOrderItemFromDesign(frm) {
         return;
     }
 
-    if (frm.doc.design_status !== 'Nesting') {
+    if (frm.doc.design_status !== (afterSave ? 'SO Updated' : 'Nesting')) {
         frappe.msgprint({
             title: __('Cannot Update Sales Order'),
-            message: __('Sales Order can be updated only from Nesting status.'),
+            message: afterSave
+                ? __('Sales Order update could not be started from this status.')
+                : __('Sales Order can be updated only from Nesting status.'),
             indicator: 'orange'
         });
         return;
@@ -680,10 +691,9 @@ function updateSalesOrderItemFromDesign(frm) {
         return;
     }
 
-    frappe.confirm(
-        __('This will replace the original Sales Order item with Final Item Code {0} and mark this Design Request Item as SO Updated. Continue?', [frm.doc.new_item_code]),
-        function() {
-            frappe.call({
+    frm.__so_item_update_in_progress = true;
+    const performUpdate = function() {
+        frappe.call({
                 method: 'design_integration.design_integration.doctype.design_request_item.design_request_item.update_sales_order_item_from_design',
                 args: {
                     docname: frm.doc.name
@@ -703,10 +713,23 @@ function updateSalesOrderItemFromDesign(frm) {
                         });
                         frm.reload_doc();
                     }
+                    frm.__so_item_update_in_progress = false;
                 }
             });
-        }
-    );
+    };
+
+    if (afterSave) {
+        // Saving SO Updated is the user's confirmation to perform the update.
+        performUpdate();
+    } else {
+        frappe.confirm(
+            __('This will replace the original Sales Order item with Final Item Code {0} and mark this Design Request Item as SO Updated. Continue?', [frm.doc.new_item_code]),
+            performUpdate,
+            function() {
+                frm.__so_item_update_in_progress = false;
+            }
+        );
+    }
 }
 
 function showAssignDialog(frm) {
