@@ -236,3 +236,4 @@ class TestSubcontractingRawMaterialDetails(TestCase):
 		# FG qty per row = row qty * po fg_item_qty / po qty -> 2, 4, 6, 8
 		self.assertEqual([r.custom_fg_item_qty for r in rows], [2, 4, 6, 8])
 		self.assertEqual([json.loads(r.custom_subcontract_raw_materials)[0]["qty"] for r in rows], [3, 6, 9, 12])
+

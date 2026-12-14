@@ -1341,8 +1341,8 @@ async function calculate_rate(
         final_amount,
         discount_percent
     );
-
-    calculate_total_discount(frm);
+    
+    calculate_total_discount(frm); 
 
     if (refresh) {
         frm.refresh_field('items');

@@ -1477,7 +1477,7 @@ async function calculate_rate(
         final_amount,
         discount_percent
     );
-
+    
     /*
      * Bulk actions total the discount once at the end.
      */

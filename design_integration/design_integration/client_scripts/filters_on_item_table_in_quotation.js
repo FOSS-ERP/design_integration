@@ -23,7 +23,7 @@ frappe.ui.form.on('Quotation Item', {
     custom_make(frm) {
         schedule_filter_refresh(frm);
     },
-
+    
     custom_area(frm) {
         schedule_filter_refresh(frm);
     },
