@@ -62,7 +62,15 @@ function get_pr_rm_totals(frm) {
 	return Object.values(totals).sort((a, b) => a.item_code.localeCompare(b.item_code));
 }
 
+function pr_rm_locked_message(frm) {
+	return frm.doc.docstatus === 1
+		? __("This Purchase Receipt has been submitted. Rates cannot be edited.")
+		: __("This Purchase Receipt has been cancelled. Rates cannot be edited.");
+}
+
 function render_subcontract_rm_rate_summary(frm) {
+	const editable = frm.doc.docstatus === 0;
+	frm.toggle_display("custom_apply_subcontract_rm_rates", editable && !!frm.doc.is_subcontracted);
 	const field = frm.fields_dict.custom_subcontract_rm_rate_summary;
 	if (!field) return;
 
@@ -73,7 +81,7 @@ function render_subcontract_rm_rate_summary(frm) {
 
 	const totals = get_pr_rm_totals(frm);
 	if (!totals.length) {
-		field.$wrapper.html(`<div class="text-muted">${__("Save the subcontracting Purchase Receipt to fetch raw materials from BOM.")}</div>`);
+		field.$wrapper.html(`<div class="text-muted">${editable ? __("Save the subcontracting Purchase Receipt to fetch raw materials from BOM.") : pr_rm_locked_message(frm)}</div>`);
 		return;
 	}
 
@@ -88,12 +96,14 @@ function render_subcontract_rm_rate_summary(frm) {
 					data-item-code="${frappe.utils.escape_html(row.item_code)}"
 					type="number"
 					step="any"
+					${editable ? "" : "disabled"}
 					value="">
 			</td>
 		</tr>
 	`).join("");
 
 	field.$wrapper.html(`
+		${editable ? "" : `<p class="text-muted">${pr_rm_locked_message(frm)}</p>`}
 		<table class="table table-bordered table-condensed" style="margin-bottom: 8px">
 			<thead>
 				<tr>
@@ -110,6 +120,11 @@ function render_subcontract_rm_rate_summary(frm) {
 }
 
 async function apply_subcontract_rm_rates(frm) {
+	if (frm.doc.docstatus !== 0) {
+		frappe.msgprint(pr_rm_locked_message(frm));
+		return;
+	}
+
 	if (!frm.doc.is_subcontracted) {
 		frappe.msgprint(__("This action is only for subcontracting Purchase Receipts."));
 		return;
